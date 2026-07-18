@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Day, Prisma } from '@prisma/client';
 import { localDate } from '../common/utils/local-day';
 import { Budget, computeBudget } from '../common/utils/mifflin';
@@ -26,6 +26,26 @@ export class DaysService {
     }
     const budget = await this.budgetForUser(userId, tx);
     return this.createRaceSafe(userId, date, budget, tx);
+  }
+
+  /**
+   * ensureDay for a caller that only holds a userId (meals write, GET /home):
+   * resolve the user's timezone, then snapshot/return today's Day plus the
+   * resolved timezone (callers need it for local-hour math). Runs inside the
+   * caller's `tx` when given. 404 `user_not_found` if the user vanished.
+   */
+  async ensureDayForUser(userId: string, tx?: TxClient): Promise<{ day: Day; timezone: string }> {
+    const timezone = await this.repo.getUserTimezone(userId, tx);
+    if (timezone === null) {
+      throw new NotFoundException({ error: 'user_not_found' });
+    }
+    const day = await this.ensureDay(userId, timezone, tx);
+    return { day, timezone };
+  }
+
+  /** Read a specific local day's frozen snapshot (e.g. for a meal-write ring). */
+  findDay(userId: string, date: string, tx?: TxClient): Promise<Day | null> {
+    return this.repo.findDay(userId, date, tx);
   }
 
   /**

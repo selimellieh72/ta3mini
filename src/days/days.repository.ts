@@ -44,4 +44,17 @@ export class DaysRepository {
   findProfileForUser(userId: string, tx?: TxClient): Promise<Profile | null> {
     return (tx ?? this.prisma).profile.findUnique({ where: { userId } });
   }
+
+  /**
+   * The user's IANA timezone — needed to key today's Day when the caller only
+   * has a userId (meals write, GET /home). Module-scoped read of User (D21),
+   * mirroring findProfileForUser.
+   */
+  async getUserTimezone(userId: string, tx?: TxClient): Promise<string | null> {
+    const user = await (tx ?? this.prisma).user.findUnique({
+      where: { id: userId },
+      select: { timezone: true },
+    });
+    return user?.timezone ?? null;
+  }
 }

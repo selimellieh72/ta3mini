@@ -59,4 +59,26 @@ export class UsersRepository {
       data: { lastActiveAt: now },
     });
   }
+
+  /**
+   * Throttled activity stamp for the ActivityInterceptor (US-14). A single
+   * guarded updateMany that writes `now` only when lastActiveAt is null or
+   * older than `staleBefore` — one query, no read, race-safe. Returns whether a
+   * row was actually stamped (false = throttled or user gone).
+   */
+  async touchLastActiveThrottled(
+    userId: string,
+    now: Date,
+    staleBefore: Date,
+    tx?: TxClient,
+  ): Promise<boolean> {
+    const result = await (tx ?? this.prisma).user.updateMany({
+      where: {
+        id: userId,
+        OR: [{ lastActiveAt: null }, { lastActiveAt: { lt: staleBefore } }],
+      },
+      data: { lastActiveAt: now },
+    });
+    return result.count === 1;
+  }
 }
