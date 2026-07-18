@@ -623,6 +623,8 @@ Three mechanisms, weakest to strongest:
 2. **`rules/`**: one file per concern (architecture, data, API, LLM, workflow). Written as testable statements ("only `chat`, `suggestions`, `health` may import `src/llm`"), not vibes.
 3. **ESLint boundary rules** (CI-failing — the one that actually works):
 
+> **Implementation note (2026-07-19):** the excerpt below is *illustrative of intent*, not the literal shape. ESLint overrides **replace** (not merge) a same-named rule, so three independent `no-restricted-imports` overrides would leave only the last one active. The real `.eslintrc.cjs` uses a base override carrying **all** restriction groups plus per-allowed-directory overrides that re-declare the still-applicable subset. It additionally enforces `@typescript-eslint/no-explicit-any` and a `no-restricted-syntax` ban on `TSUnknownKeyword` (rules/40). `.eslintrc.cjs` is the source of truth.
+
 ```js
 // .eslintrc.cjs (excerpt)
 overrides: [

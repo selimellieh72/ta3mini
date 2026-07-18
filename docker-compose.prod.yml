@@ -1,0 +1,33 @@
+# Production stack. Standalone (not a dev overlay): the api runs the built
+# runtime image with no source mounts. Studio is never shipped here.
+# Usage: docker compose -f docker-compose.prod.yml up -d
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+    env_file: .env
+    ports:
+      - '3000:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ta3mini
+      POSTGRES_PASSWORD: ta3mini
+      POSTGRES_DB: ta3mini
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ta3mini -d ta3mini']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  pgdata:

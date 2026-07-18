@@ -1,0 +1,55 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ta3mini
+      POSTGRES_PASSWORD: ta3mini
+      POSTGRES_DB: ta3mini
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ta3mini -d ta3mini']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      target: dev
+    command: npm run start:dev
+    env_file: .env
+    environment:
+      # In-network DB host overrides the localhost value from .env.
+      DATABASE_URL: postgresql://ta3mini:ta3mini@postgres:5432/ta3mini
+    ports:
+      - '3000:3000'
+    volumes:
+      - ./src:/app/src
+      - ./prisma:/app/prisma
+      - ./test:/app/test
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # LLM is OpenRouter (external HTTPS, D20) — there is deliberately no llm container.
+
+  studio:
+    build:
+      context: .
+      target: dev
+    command: npx prisma studio --port 5555
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://ta3mini:ta3mini@postgres:5432/ta3mini
+    ports:
+      - '5555:5555'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: [tools]
+
+volumes:
+  pgdata:
