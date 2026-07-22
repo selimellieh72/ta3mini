@@ -1,19 +1,24 @@
 import { ConflictException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { ActivityLevel, Day, GoalPace, Prisma, Profile, Sex } from '@prisma/client';
+import { ActivityLevel, Day, GoalPace, Meal, MealSource, Profile, Sex } from '@prisma/client';
 import { computeBudget } from '../common/utils/mifflin';
 import { DaysRepository } from './days.repository';
 import { DaysService } from './days.service';
 
 // Service tier: faked repository (rules/40). Proves the lazy-snapshot branches,
-// the not_onboarded gate, and the concurrent-create (P2002) recovery.
+// the not_onboarded gate, and that creation delegates to the conflict-safe repo
+// insert (the concurrent-create race is now the repository's job, tested at the
+// integration tier against real Postgres).
 describe('DaysService', () => {
   let service: DaysService;
   let repo: {
     findDay: jest.Mock;
-    createDay: jest.Mock;
+    createDayIfAbsent: jest.Mock;
     updateDayBudget: jest.Mock;
     findProfileForUser: jest.Mock;
+    listHistory: jest.Mock;
+    sumMealsByLocalDate: jest.Mock;
+    listMealsByLocalDate: jest.Mock;
   };
 
   const profile: Profile = {
@@ -50,9 +55,12 @@ describe('DaysService', () => {
   beforeEach(async () => {
     repo = {
       findDay: jest.fn(),
-      createDay: jest.fn(),
+      createDayIfAbsent: jest.fn(),
       updateDayBudget: jest.fn(),
       findProfileForUser: jest.fn(),
+      listHistory: jest.fn(),
+      sumMealsByLocalDate: jest.fn(),
+      listMealsByLocalDate: jest.fn().mockResolvedValue([]),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -70,18 +78,20 @@ describe('DaysService', () => {
 
       expect(result).toBe(existingDay);
       expect(repo.findProfileForUser).not.toHaveBeenCalled();
-      expect(repo.createDay).not.toHaveBeenCalled();
+      expect(repo.createDayIfAbsent).not.toHaveBeenCalled();
     });
 
-    it("creates today's snapshot from the profile budget when missing", async () => {
+    it("creates today's snapshot from the profile budget via the conflict-safe insert when missing", async () => {
       repo.findDay.mockResolvedValue(null);
       repo.findProfileForUser.mockResolvedValue(profile);
       const created = { ...existingDay, ...expectedBudget };
-      repo.createDay.mockResolvedValue(created);
+      repo.createDayIfAbsent.mockResolvedValue(created);
 
       const result = await service.ensureDay('u1', 'Asia/Beirut');
 
-      expect(repo.createDay).toHaveBeenCalledWith(
+      // Delegates to the conflict-safe insert (INSERT .. ON CONFLICT DO NOTHING);
+      // a concurrent first-write no longer surfaces as a service-level P2002.
+      expect(repo.createDayIfAbsent).toHaveBeenCalledWith(
         expect.objectContaining({ userId: 'u1', ...expectedBudget }),
         undefined,
       );
@@ -96,23 +106,6 @@ describe('DaysService', () => {
         ConflictException,
       );
     });
-
-    it('recovers from a concurrent create (P2002) by re-fetching the winner row', async () => {
-      const raced = { ...existingDay };
-      repo.findDay.mockResolvedValueOnce(null).mockResolvedValueOnce(raced);
-      repo.findProfileForUser.mockResolvedValue(profile);
-      repo.createDay.mockRejectedValue(
-        new Prisma.PrismaClientKnownRequestError('duplicate', {
-          code: 'P2002',
-          clientVersion: 'test',
-        }),
-      );
-
-      const result = await service.ensureDay('u1', 'Asia/Beirut');
-
-      expect(result).toBe(raced);
-      expect(repo.findDay).toHaveBeenCalledTimes(2);
-    });
   });
 
   describe('recomputeToday', () => {
@@ -125,8 +118,121 @@ describe('DaysService', () => {
       const result = await service.recomputeToday('u1', 'Asia/Beirut');
 
       expect(repo.updateDayBudget).toHaveBeenCalledWith('d1', expectedBudget, undefined);
-      expect(repo.createDay).not.toHaveBeenCalled();
+      expect(repo.createDayIfAbsent).not.toHaveBeenCalled();
       expect(result).toBe(updated);
+    });
+  });
+
+  describe('getHistory', () => {
+    const historyDay = (localDate: string): Day => ({
+      id: `d-${localDate}`,
+      userId: 'u1',
+      localDate,
+      budgetKcal: 2100,
+      proteinTargetG: 150,
+      carbTargetG: 210,
+      fatTargetG: 70,
+      createdAt: new Date(),
+    });
+
+    const mealRow = (localDate: string, name: string, loggedAt: Date): Meal => ({
+      id: `m-${name}`,
+      userId: 'u1',
+      dayId: `d-${localDate}`,
+      localDate,
+      clientRequestId: `crid-${name}`,
+      name,
+      kcal: 300,
+      proteinG: 15,
+      carbG: 20,
+      fatG: 12,
+      source: MealSource.SEED,
+      seedFoodId: null,
+      loggedAt,
+      deletedAt: null,
+    });
+
+    it('joins each day to its consumed totals and meals, paging with nextBefore when the page is full', async () => {
+      const days = [historyDay('2026-07-18'), historyDay('2026-07-17')];
+      repo.listHistory.mockResolvedValue(days);
+      repo.sumMealsByLocalDate.mockResolvedValue([
+        {
+          localDate: '2026-07-18',
+          kcal: 1450,
+          proteinG: 88.4,
+          carbG: 160.2,
+          fatG: 45.5,
+          mealCount: 2,
+        },
+      ]);
+      repo.listMealsByLocalDate.mockResolvedValue([
+        mealRow('2026-07-18', 'Kibbeh', new Date('2026-07-18T09:00:00.000Z')),
+        mealRow('2026-07-18', 'Manakish', new Date('2026-07-18T12:00:00.000Z')),
+      ]);
+
+      const result = await service.getHistory('u1', { before: undefined, limit: 2 });
+
+      expect(repo.listHistory).toHaveBeenCalledWith('u1', undefined, 2);
+      expect(repo.sumMealsByLocalDate).toHaveBeenCalledWith('u1', ['2026-07-18', '2026-07-17']);
+      expect(repo.listMealsByLocalDate).toHaveBeenCalledWith('u1', ['2026-07-18', '2026-07-17']);
+      // full page (length === limit) → cursor is the last item's localDate
+      expect(result.nextBefore).toBe('2026-07-17');
+      expect(result.days[0]).toEqual({
+        localDate: '2026-07-18',
+        budgetKcal: 2100,
+        proteinTargetG: 150,
+        carbTargetG: 210,
+        fatTargetG: 70,
+        consumedKcal: 1450,
+        consumedProteinG: 88, // macros rounded like GET /home
+        consumedCarbG: 160,
+        consumedFatG: 46,
+        mealCount: 2,
+        // that day's live meals, oldest-first, mapped to the wire shape (US-11)
+        meals: [
+          {
+            id: 'm-Kibbeh',
+            name: 'Kibbeh',
+            kcal: 300,
+            proteinG: 15,
+            carbG: 20,
+            fatG: 12,
+            source: MealSource.SEED,
+            loggedAt: '2026-07-18T09:00:00.000Z',
+          },
+          {
+            id: 'm-Manakish',
+            name: 'Manakish',
+            kcal: 300,
+            proteinG: 15,
+            carbG: 20,
+            fatG: 12,
+            source: MealSource.SEED,
+            loggedAt: '2026-07-18T12:00:00.000Z',
+          },
+        ],
+      });
+      // a day with no meals is zero-filled and carries an empty meals array, not dropped
+      expect(result.days[1]).toMatchObject({
+        localDate: '2026-07-17',
+        consumedKcal: 0,
+        consumedProteinG: 0,
+        consumedCarbG: 0,
+        consumedFatG: 0,
+        mealCount: 0,
+        meals: [],
+      });
+    });
+
+    it('returns nextBefore null when the page is shorter than the limit', async () => {
+      repo.listHistory.mockResolvedValue([historyDay('2026-07-18')]);
+      repo.sumMealsByLocalDate.mockResolvedValue([]);
+      repo.listMealsByLocalDate.mockResolvedValue([]);
+
+      const result = await service.getHistory('u1', { before: '2026-07-19', limit: 30 });
+
+      expect(repo.listHistory).toHaveBeenCalledWith('u1', '2026-07-19', 30);
+      expect(result.nextBefore).toBeNull();
     });
   });
 });

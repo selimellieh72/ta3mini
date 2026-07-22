@@ -16,6 +16,21 @@ export function localHour(timezone: string, now: Date): number {
   return DateTime.fromJSDate(now, { zone: timezone }).hour;
 }
 
+/** Local ISO weekday (1 = Monday … 7 = Sunday) for `now` in the given timezone. */
+export function localWeekday(timezone: string, now: Date): number {
+  return DateTime.fromJSDate(now, { zone: timezone }).weekday;
+}
+
+/**
+ * The local calendar date ('YYYY-MM-DD') exactly `days` days before `now` in the
+ * given timezone. Uses calendar arithmetic (not a fixed 24h subtraction) so a
+ * DST-shortened/lengthened day can't shift the result — same reason
+ * dayWindowUtc advances by a whole day.
+ */
+export function localDateDaysAgo(timezone: string, now: Date, days: number): string {
+  return DateTime.fromJSDate(now, { zone: timezone }).minus({ days }).toFormat(DATE_FORMAT);
+}
+
 /** UTC instant window [start, end) covering one local calendar day. */
 export interface DayWindow {
   start: Date;

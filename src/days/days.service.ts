@@ -1,9 +1,11 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Day, Prisma } from '@prisma/client';
+import { Day } from '@prisma/client';
 import { localDate } from '../common/utils/local-day';
 import { Budget, computeBudget } from '../common/utils/mifflin';
 import { TxClient } from '../prisma/unit-of-work';
 import { DaysRepository } from './days.repository';
+import { DayMealDto, DaysHistoryResponseDto } from './dto/days-history-response.dto';
+import { QueryDaysDto } from './dto/query-days.dto';
 
 // Lazy Day snapshots (D4): the budget that APPLIED on a local day, frozen once
 // the day exists. No midnight cron — a new day's row is minted on first
@@ -49,6 +51,56 @@ export class DaysService {
   }
 
   /**
+   * GET /days history (US-12): a newest-first page of past Day snapshots, each
+   * carrying its frozen budget (immutable, rules/10 #2) plus consumed totals
+   * aggregated from that day's live meals (one groupBy, not N+1). `nextBefore`
+   * is the last item's localDate when the page is full (more may exist), null
+   * when the page is short (this is the last page).
+   */
+  async getHistory(userId: string, query: QueryDaysDto): Promise<DaysHistoryResponseDto> {
+    const limit = query.limit;
+    const days = await this.repo.listHistory(userId, query.before, limit);
+    const localDates = days.map((day) => day.localDate);
+    const totals = await this.repo.sumMealsByLocalDate(userId, localDates);
+    const meals = await this.repo.listMealsByLocalDate(userId, localDates);
+    const totalsByDate = new Map(totals.map((total) => [total.localDate, total]));
+
+    // Group the page's meals by localDate (one findMany, not N+1); each list
+    // stays oldest-first from the repo's `loggedAt: 'asc'` order.
+    const mealsByDate = new Map<string, DayMealDto[]>();
+    for (const meal of meals) {
+      const list = mealsByDate.get(meal.localDate);
+      const dto = DayMealDto.from(meal);
+      if (list) {
+        list.push(dto);
+      } else {
+        mealsByDate.set(meal.localDate, [dto]);
+      }
+    }
+
+    const items = days.map((day) => {
+      const consumed = totalsByDate.get(day.localDate);
+      return {
+        localDate: day.localDate,
+        budgetKcal: day.budgetKcal,
+        proteinTargetG: day.proteinTargetG,
+        carbTargetG: day.carbTargetG,
+        fatTargetG: day.fatTargetG,
+        consumedKcal: consumed?.kcal ?? 0,
+        consumedProteinG: Math.round(consumed?.proteinG ?? 0),
+        consumedCarbG: Math.round(consumed?.carbG ?? 0),
+        consumedFatG: Math.round(consumed?.fatG ?? 0),
+        mealCount: consumed?.mealCount ?? 0,
+        meals: mealsByDate.get(day.localDate) ?? [],
+      };
+    });
+
+    const last = days.at(-1);
+    const nextBefore = days.length === limit && last ? last.localDate : null;
+    return { days: items, nextBefore };
+  }
+
+  /**
    * US-04 PATCH path: recompute today's budget from the (just-updated) Profile
    * and write it onto today's Day only. Past days stay immutable (rules/10 #2);
    * future days don't exist yet (snapshots are lazy). Today's row is created if
@@ -80,26 +132,18 @@ export class DaysService {
   }
 
   /**
-   * Create today's Day, tolerating a concurrent first-write of the same day:
-   * two requests can race the (userId, localDate) unique key, and the loser
-   * (P2002) simply re-fetches the winner's row.
+   * Create today's Day, tolerating a concurrent first-write of the same day.
+   * Delegates to a conflict-safe insert (INSERT .. ON CONFLICT DO NOTHING) so a
+   * race on the (userId, localDate) unique never raises inside the caller's
+   * transaction — a P2002 there would poison the whole meal write (Postgres
+   * 25P02). The repository returns the winning row, ours or the racer's.
    */
-  private async createRaceSafe(
+  private createRaceSafe(
     userId: string,
     date: string,
     budget: Budget,
     tx?: TxClient,
   ): Promise<Day> {
-    try {
-      return await this.repo.createDay({ userId, localDate: date, ...budget }, tx);
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        const raced = await this.repo.findDay(userId, date, tx);
-        if (raced) {
-          return raced;
-        }
-      }
-      throw error;
-    }
+    return this.repo.createDayIfAbsent({ userId, localDate: date, ...budget }, tx);
   }
 }

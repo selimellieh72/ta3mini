@@ -1,4 +1,4 @@
-import { dayWindowUtc, localDate, localHour } from './local-day';
+import { dayWindowUtc, localDate, localDateDaysAgo, localHour, localWeekday } from './local-day';
 
 const BEIRUT = 'Asia/Beirut';
 
@@ -34,6 +34,33 @@ describe('localHour', () => {
 
   it('returns 23 for 21:00Z in summer', () => {
     expect(localHour(BEIRUT, new Date('2026-07-18T20:00:00Z'))).toBe(23);
+  });
+});
+
+describe('localWeekday', () => {
+  it('returns Monday=1 for a Monday morning in Beirut', () => {
+    // 2026-07-20 is a Monday; 06:00Z is 09:00 Beirut summer.
+    expect(localWeekday(BEIRUT, new Date('2026-07-20T06:00:00Z'))).toBe(1);
+  });
+
+  it('rolls into the next weekday across the local midnight boundary', () => {
+    // 21:30Z Sun 07-19 is 00:30 Mon 07-20 in Beirut summer → Monday (1)…
+    expect(localWeekday(BEIRUT, new Date('2026-07-19T21:30:00Z'))).toBe(1);
+    // …but one hour earlier is still Sunday (7) locally.
+    expect(localWeekday(BEIRUT, new Date('2026-07-19T20:30:00Z'))).toBe(7);
+  });
+});
+
+describe('localDateDaysAgo', () => {
+  it('subtracts calendar days anchored on the LOCAL date, not the UTC date', () => {
+    expect(localDateDaysAgo(BEIRUT, new Date('2026-07-20T06:00:00Z'), 7)).toBe('2026-07-13');
+    // 21:30Z 07-18 is already 07-19 in Beirut summer, so 1 day ago = 07-18.
+    expect(localDateDaysAgo(BEIRUT, new Date('2026-07-18T21:30:00Z'), 1)).toBe('2026-07-18');
+  });
+
+  it('spans a DST divide by whole calendar days, not a fixed 24h', () => {
+    // Late March straddles Beirut's spring-forward; 7 days back still lands right.
+    expect(localDateDaysAgo(BEIRUT, new Date('2026-03-30T10:00:00Z'), 7)).toBe('2026-03-23');
   });
 });
 
