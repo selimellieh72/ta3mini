@@ -33,6 +33,20 @@ const PRISMA_SEAM = {
   message: 'Only repositories touch Prisma (rules/00-architecture.md, D21).',
 };
 
+// Monorepo boundary: the backend never imports the web app. The contract flows
+// backend → @ta3mini/shared → web, never backend ↔ web directly (rules/50).
+const WEB_PKG = {
+  group: ['@ta3mini/web', '**/web/**'],
+  message: 'Backend must never import the web app; the contract flows through @ta3mini/shared only (rules/50-frontend.md).',
+};
+
+// Monorepo boundary (mirror): web/ consumes the shared contract but never
+// reaches into backend source (rules/50).
+const NO_BACKEND_SRC = {
+  group: ['**/src/**'],
+  message: 'web/ imports the API contract only from @ta3mini/shared, never backend src (rules/50-frontend.md).',
+};
+
 const restrict = (patterns) => ['error', { patterns }];
 
 module.exports = {
@@ -42,7 +56,7 @@ module.exports = {
     ecmaVersion: 2022,
     sourceType: 'module',
   },
-  plugins: ['@typescript-eslint'],
+  plugins: ['@typescript-eslint', 'react-hooks'],
   extends: ['eslint:recommended', 'plugin:@typescript-eslint/recommended', 'plugin:prettier/recommended'],
   env: {
     node: true,
@@ -56,7 +70,7 @@ module.exports = {
     {
       // `any` and `unknown` are banned everywhere we author code (rules/40).
       // Independent rule names, so this never collides with the boundary rules.
-      files: ['src/**/*.ts', 'test/**/*.ts'],
+      files: ['src/**/*.ts', 'test/**/*.ts', 'shared/**/*.ts'],
       excludedFiles: ['**/*.d.ts'],
       rules: {
         '@typescript-eslint/no-explicit-any': 'error',
@@ -68,30 +82,47 @@ module.exports = {
     // exemptions; later matches win, so the most specific one applies. ---
 
     {
-      // BASE: a generic module may touch none of the three seams.
+      // BASE: a generic module may touch none of the three seams (nor web).
       files: ['src/**/*.ts'],
-      rules: { 'no-restricted-imports': restrict([LLM_SEAM, MAIL_SEAM, PRISMA_SEAM]) },
+      rules: { 'no-restricted-imports': restrict([LLM_SEAM, MAIL_SEAM, PRISMA_SEAM, WEB_PKG]) },
     },
     {
       // LLM consumers: may import the LLM seam; still walled off from mail + prisma.
       files: ['src/llm/**/*.ts', 'src/chat/**/*.ts', 'src/suggestions/**/*.ts'],
-      rules: { 'no-restricted-imports': restrict([MAIL_SEAM, PRISMA_SEAM]) },
+      rules: { 'no-restricted-imports': restrict([MAIL_SEAM, PRISMA_SEAM, WEB_PKG]) },
     },
     {
       // Mail senders: may import the mail seam; still walled off from llm + prisma.
       files: ['src/mail/**/*.ts', 'src/auth/**/*.ts', 'src/notifications/**/*.ts'],
-      rules: { 'no-restricted-imports': restrict([LLM_SEAM, PRISMA_SEAM]) },
+      rules: { 'no-restricted-imports': restrict([LLM_SEAM, PRISMA_SEAM, WEB_PKG]) },
     },
     {
       // health: allowed to ping the LLM and the DB directly; only mail is off-limits.
       files: ['src/health/**/*.ts'],
-      rules: { 'no-restricted-imports': restrict([MAIL_SEAM]) },
+      rules: { 'no-restricted-imports': restrict([MAIL_SEAM, WEB_PKG]) },
     },
     {
       // Repositories + the prisma module: may inject PrismaService (last, so a
       // repository inside any module keeps its prisma exemption).
       files: ['src/**/*.repository.ts', 'src/prisma/**/*.ts'],
-      rules: { 'no-restricted-imports': restrict([LLM_SEAM, MAIL_SEAM]) },
+      rules: { 'no-restricted-imports': restrict([LLM_SEAM, MAIL_SEAM, WEB_PKG]) },
+    },
+
+    {
+      // web/ (React SPA): same any/unknown ban as the backend, plus React hooks
+      // hygiene. Consumes @ta3mini/shared only — walled off from backend src.
+      files: ['web/src/**/*.{ts,tsx}'],
+      parserOptions: {
+        ecmaFeatures: { jsx: true },
+      },
+      env: { browser: true },
+      rules: {
+        '@typescript-eslint/no-explicit-any': 'error',
+        'no-restricted-syntax': ['error', NO_UNKNOWN],
+        'no-restricted-imports': restrict([NO_BACKEND_SRC]),
+        'react-hooks/rules-of-hooks': 'error',
+        'react-hooks/exhaustive-deps': 'warn',
+      },
     },
   ],
 };
