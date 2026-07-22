@@ -7,6 +7,12 @@ services:
       context: .
       target: runtime
     env_file: .env
+    environment:
+      # The DATABASE_URL in .env points at localhost — inside this container that
+      # resolves to the api itself, so migrate-on-boot would never reach Postgres.
+      # Override it to the in-network `postgres` service (overridable per-env via
+      # DATABASE_URL_PROD), mirroring the dev compose file.
+      DATABASE_URL: ${DATABASE_URL_PROD:-postgresql://ta3mini:ta3mini@postgres:5432/ta3mini}
     ports:
       - '3000:3000'
     depends_on:

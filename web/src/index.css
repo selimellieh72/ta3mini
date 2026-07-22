@@ -1,0 +1,97 @@
+@import 'tailwindcss';
+
+/* Ta3mini theme — warm neutral canvas, one confident Mediterranean-teal accent,
+   amber for "getting close", warm red-orange for "over" (never a guilt/error red).
+   All fonts are the system stack — nothing is fetched from a CDN. */
+@theme {
+  --font-sans:
+    system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'Apple Color Emoji', 'Segoe UI Emoji', sans-serif;
+
+  --color-bg: #faf6f0;
+  --color-surface: #fffdfa;
+  --color-surface-sunken: #f3ede4;
+  --color-border: #ece3d6;
+  --color-ink: #2b2620;
+  --color-muted: #8b8178;
+  --color-faint: #b7ada1;
+
+  --color-accent: #0d9488;
+  --color-accent-strong: #0f766e;
+  --color-accent-soft: #d6f3ef;
+  --color-on-accent: #ffffff;
+
+  --color-good: #16a34a;
+  --color-good-soft: #dcfce7;
+  --color-warn: #e0952b;
+  --color-warn-soft: #fbedd5;
+  --color-over: #e2683c;
+  --color-over-soft: #fbe4da;
+
+  --radius-card: 1rem;
+  --radius-lg: 1.25rem;
+
+  --shadow-soft: 0 1px 2px rgba(43, 38, 32, 0.04), 0 6px 20px rgba(43, 38, 32, 0.06);
+  --shadow-lift: 0 2px 6px rgba(43, 38, 32, 0.06), 0 14px 32px rgba(43, 38, 32, 0.1);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Consistent, visible focus ring for keyboard users everywhere. */
+:where(a, button, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+
+@keyframes ta3-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes ta3-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-skeleton {
+  animation: ta3-pulse 1.4s ease-in-out infinite;
+}
+
+.animate-rise {
+  animation: ta3-rise 0.28s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
