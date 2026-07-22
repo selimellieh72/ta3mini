@@ -56,15 +56,18 @@ export class MagicLinkService {
   }
 
   /**
-   * Mint an AUTO_LOGIN deep link (24 h, single-use) for Phase 7 nudges. Only
-   * prior AUTO_LOGIN tokens are invalidated — LOGIN tokens are left intact.
+   * Mint an AUTO_LOGIN deep link (24 h, single-use) for Phase 7 nudges. Unlike
+   * LOGIN resends (US-02), prior tokens are NOT invalidated: each AUTO_LOGIN link
+   * lives its full 24 h TTL so an unclicked 13:00 nudge still works after the
+   * 20:00 one is minted (D6/rules-10 #5). Per-day volume is capped by
+   * reminderCapPerDay, not by invalidation. Runs under the per-email advisory
+   * lock (D16) so concurrent mints serialize cleanly.
    */
   async mintAutoLoginLink(rawEmail: string): Promise<string> {
     const email = normalizeEmail(rawEmail);
     const now = new Date();
     const raw = await this.uow.run(async (tx) => {
       await this.repo.acquireEmailLock(email, tx);
-      await this.repo.invalidatePriorTokens(email, MagicLinkPurpose.AUTO_LOGIN, now, tx);
       const token = randomToken();
       await this.repo.create(
         {

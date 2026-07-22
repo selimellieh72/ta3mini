@@ -27,5 +27,8 @@ import { MagicLinkService } from './magic-link.service';
   ],
   controllers: [AuthController],
   providers: [AuthService, MagicLinkService, MagicLinkRepository, JwtStrategy],
+  // notifications mints AUTO_LOGIN deep links for reminder nudges (Phase 7,
+  // US-14). Auth never imports notifications back — the edge is one-way (rules/00).
+  exports: [MagicLinkService],
 })
 export class AuthModule {}

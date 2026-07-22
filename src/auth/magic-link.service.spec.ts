@@ -97,21 +97,14 @@ describe('MagicLinkService', () => {
   });
 
   describe('mintAutoLoginLink', () => {
-    it('mints a 24h AUTO_LOGIN token and never invalidates LOGIN tokens', async () => {
+    it('mints a 24h AUTO_LOGIN token under the email lock and invalidates NO prior tokens', async () => {
       const link = await service.mintAutoLoginLink('user@example.com');
 
-      expect(repo.invalidatePriorTokens).toHaveBeenCalledWith(
-        'user@example.com',
-        MagicLinkPurpose.AUTO_LOGIN,
-        expect.any(Date),
-        txStub,
-      );
-      expect(repo.invalidatePriorTokens).not.toHaveBeenCalledWith(
-        'user@example.com',
-        MagicLinkPurpose.LOGIN,
-        expect.any(Date),
-        txStub,
-      );
+      // Advisory lock still serializes concurrent mints (D16)...
+      expect(repo.acquireEmailLock).toHaveBeenCalledWith('user@example.com', txStub);
+      // ...but each AUTO_LOGIN link lives its full 24h TTL — an unclicked earlier
+      // nudge must survive, so nothing is invalidated (D6/rules-10 #5).
+      expect(repo.invalidatePriorTokens).not.toHaveBeenCalled();
 
       const input = repo.create.mock.calls[0][0];
       expect(input.purpose).toBe(MagicLinkPurpose.AUTO_LOGIN);

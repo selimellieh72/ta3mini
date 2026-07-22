@@ -13,6 +13,17 @@ export function hmacSha256(input: string, secret: string): string {
   return createHmac('sha256', secret).update(input).digest('hex');
 }
 
+/**
+ * The stable unsubscribe token for a user: `hmac(userId, secret)` (US-15). The
+ * formula lives here ONCE (D21: repositories hold queries, not business rules),
+ * so auth's signup provisioning and the notifications lazy-create mint identical
+ * tokens and old email links keep working. Callers pass the finished token into
+ * their repositories as plain data.
+ */
+export function unsubTokenFor(userId: string, secret: string): string {
+  return hmacSha256(userId, secret);
+}
+
 /** Constant-time check that `expected` is the HMAC of `input` under `secret`. */
 export function verifyHmac(input: string, secret: string, expected: string): boolean {
   const actual = Buffer.from(hmacSha256(input, secret));

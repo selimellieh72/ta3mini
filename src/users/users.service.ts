@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { User } from '@prisma/client';
+import { unsubTokenFor } from '../common/utils/hash';
+import { AppConfigService } from '../config/config.module';
 import { UnitOfWork } from '../prisma/unit-of-work';
 import { UsersRepository } from './users.repository';
 
@@ -13,6 +15,7 @@ export class UsersService {
   constructor(
     private readonly repo: UsersRepository,
     private readonly uow: UnitOfWork,
+    private readonly config: AppConfigService,
   ) {}
 
   findById(id: string): Promise<User | null> {
@@ -23,9 +26,18 @@ export class UsersService {
     return this.repo.findByEmail(email);
   }
 
-  /** Find-or-create by email, provisioning the NotificationPref in one tx. */
+  /**
+   * Find-or-create by email, provisioning the NotificationPref in the same tx.
+   * The stable unsubToken (hmac(userId), US-15) is computed here and handed to
+   * the repository as plain data — the formula lives in one place (unsubTokenFor).
+   */
   upsertByEmail(email: string): Promise<User> {
-    return this.uow.run((tx) => this.repo.upsertByEmail(email, tx));
+    return this.uow.run(async (tx) => {
+      const user = await this.repo.upsertByEmail(email, tx);
+      const unsubToken = unsubTokenFor(user.id, this.config.get('JWT_SECRET'));
+      await this.repo.ensureNotificationPref(user.id, unsubToken, tx);
+      return user;
+    });
   }
 
   async getById(id: string): Promise<User> {
