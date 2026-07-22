@@ -19,11 +19,16 @@ services:
     build:
       context: .
       target: dev
-    command: npm run start:dev
+    # Apply migrations before serving so a fresh volume boots a real schema
+    # (docs/ARCHITECTURE.md §11). migrate deploy is idempotent on an up-to-date DB.
+    command: sh -c "npx prisma migrate deploy && npm run start:dev"
     env_file: .env
     environment:
       # In-network DB host overrides the localhost value from .env.
       DATABASE_URL: postgresql://ta3mini:ta3mini@postgres:5432/ta3mini
+      # Same idea for mail: the outside-docker dev flow points SMTP_HOST at
+      # localhost:1025, but inside the network the sink is the `mailpit` service.
+      SMTP_HOST: mailpit
     ports:
       - '3000:3000'
     volumes:
@@ -35,6 +40,16 @@ services:
         condition: service_healthy
 
   # LLM is OpenRouter (external HTTPS, D20) — there is deliberately no llm container.
+
+  # Dev-only mail sink: magic-link sign-in is email-only, so local login needs a
+  # place for the link to land. Never shipped to prod (docker-compose.prod.yml).
+  # SMTP on :1025, web UI on http://localhost:8025 to click your sign-in link.
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - '1025:1025'
+      - '8025:8025'
+    restart: unless-stopped
 
   studio:
     build:

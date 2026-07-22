@@ -19,14 +19,16 @@ export class MailService {
 
   constructor(private readonly config: AppConfigService) {
     const port = this.config.get('SMTP_PORT');
+    const user = this.config.get('SMTP_USER');
+    const pass = this.config.get('SMTP_PASS');
     this.transporter = createTransport({
       host: this.config.get('SMTP_HOST'),
       port,
       secure: port === 465,
-      auth: {
-        user: this.config.get('SMTP_USER'),
-        pass: this.config.get('SMTP_PASS'),
-      },
+      // No-auth relays (the dev Mailpit sink) supply no credentials — omit `auth`
+      // entirely so Nodemailer skips the AUTH handshake. Both are validated as
+      // optional-with-empty-default in env.schema.ts.
+      auth: user !== undefined && pass !== undefined ? { user, pass } : undefined,
     });
     this.from = this.config.get('SMTP_FROM');
   }
