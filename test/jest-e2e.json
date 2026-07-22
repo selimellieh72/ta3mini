@@ -2,7 +2,11 @@
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
-  "testRegex": ".e2e-spec.ts$",
+  "testRegex": "\\.(e2e-spec|contract-spec)\\.ts$",
+  "moduleNameMapper": {
+    "^@ta3mini/shared$": "<rootDir>/../shared/src/index.ts"
+  },
+  "setupFiles": ["dotenv/config", "<rootDir>/support/test-env.ts"],
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   }

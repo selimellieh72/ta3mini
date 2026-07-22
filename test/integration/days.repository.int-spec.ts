@@ -49,6 +49,30 @@ describe('DaysRepository (integration)', () => {
     ).rejects.toMatchObject({ code: 'P2002' });
   });
 
+  it('createDayIfAbsent is conflict-safe: a duplicate returns the winner without raising (F5)', async () => {
+    const user = await seedUser();
+    const winner = await repo.createDayIfAbsent({
+      userId: user.id,
+      localDate: '2026-07-19',
+      ...budget,
+    });
+
+    // INSERT .. ON CONFLICT DO NOTHING — never throws P2002 (unlike createDay).
+    const raced = await repo.createDayIfAbsent({
+      userId: user.id,
+      localDate: '2026-07-19',
+      budgetKcal: 1234,
+      proteinTargetG: 99,
+      carbTargetG: 88,
+      fatTargetG: 77,
+    });
+
+    expect(raced.id).toBe(winner.id);
+    // The loser's payload is discarded — the first write's budget stands frozen.
+    expect(raced.budgetKcal).toBe(2100);
+    expect(await prisma.day.count({ where: { userId: user.id } })).toBe(1);
+  });
+
   it('updateDayBudget touches only the target row (past day stays frozen)', async () => {
     const user = await seedUser();
     const today = await repo.createDay({ userId: user.id, localDate: '2026-07-19', ...budget });

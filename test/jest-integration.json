@@ -4,7 +4,8 @@
   "testEnvironment": "node",
   "maxWorkers": 1,
   "testRegex": ".int-spec.ts$",
-  "setupFiles": ["dotenv/config"],
+  "setupFiles": ["dotenv/config", "<rootDir>/support/test-env.ts"],
+  "globalSetup": "<rootDir>/support/integration-global-setup.ts",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   }
