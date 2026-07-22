@@ -1,20 +1,31 @@
 import { Test } from '@nestjs/testing';
 import { Day, Meal, MealSource } from '@prisma/client';
+import { ChatService } from '../chat/chat.service';
 import { AuthUser } from '../common/decorators/current-user.decorator';
 import { DaysService } from '../days/days.service';
 import { DayState, GamificationService } from '../gamification/gamification.service';
 import { MealsService } from '../meals/meals.service';
+import { SuggestionsService } from '../suggestions/suggestions.service';
 import { HomeService } from './home.service';
 
 // Service tier: faked feature services (rules/40). Proves the ring math at its
-// green/yellow/over boundaries and the exact §5 payload shape.
+// green/yellow/over boundaries, the exact §5 payload shape, and that an absent
+// cached suggestion (LLM down or not yet generated) degrades to a null card
+// without failing /home (rules/00, rules/20 — home is DB-only via peekDailyCard).
 describe('HomeService', () => {
   let service: HomeService;
   let days: { ensureDayForUser: jest.Mock; findDay: jest.Mock };
   let meals: { listForDay: jest.Mock };
   let gamification: { getDayState: jest.Mock };
+  let chat: { getTodayThread: jest.Mock };
+  let suggestions: { peekDailyCard: jest.Mock };
 
   const principal: AuthUser = { userId: 'u1', email: 'user@example.com' };
+
+  const suggestionCard = {
+    text: 'You have room for a light dinner.',
+    meal: { name: 'Grilled chicken with fattoush', kcal: 520 },
+  };
 
   const day: Day = {
     id: 'day1',
@@ -69,6 +80,8 @@ describe('HomeService', () => {
     };
     meals = { listForDay: jest.fn().mockResolvedValue([]) };
     gamification = { getDayState: jest.fn().mockResolvedValue(dayState) };
+    chat = { getTodayThread: jest.fn().mockResolvedValue([]) };
+    suggestions = { peekDailyCard: jest.fn().mockResolvedValue(suggestionCard) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -76,6 +89,8 @@ describe('HomeService', () => {
         { provide: DaysService, useValue: days },
         { provide: MealsService, useValue: meals },
         { provide: GamificationService, useValue: gamification },
+        { provide: ChatService, useValue: chat },
+        { provide: SuggestionsService, useValue: suggestions },
       ],
     }).compile();
 
@@ -115,9 +130,30 @@ describe('HomeService', () => {
         },
       ],
       quests: dayState.quests,
-      dailySuggestion: null,
+      dailySuggestion: suggestionCard,
       thread: [],
     });
+  });
+
+  it('degrades to a null card when no suggestion is cached, rest of the payload intact', async () => {
+    meals.listForDay.mockResolvedValue([meal(1000)]);
+    // peekDailyCard is DB-only: a cache miss (LLM down or card not yet generated)
+    // or a malformed stored payload resolves to null — it never throws (rules/20).
+    suggestions.peekDailyCard.mockResolvedValue(null);
+
+    const home = await service.getHome(principal);
+
+    expect(home.dailySuggestion).toBeNull();
+    expect(home.user).toEqual({
+      id: 'u1',
+      email: 'user@example.com',
+      timezone: 'Asia/Beirut',
+      xpTotal: 1240,
+    });
+    expect(home.today.consumedKcal).toBe(1000);
+    expect(home.meals).toHaveLength(1);
+    expect(home.quests).toEqual(dayState.quests);
+    expect(home.thread).toEqual([]);
   });
 
   it('is green at exactly 85% of budget (boundary)', async () => {

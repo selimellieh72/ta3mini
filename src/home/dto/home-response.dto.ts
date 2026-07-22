@@ -104,7 +104,7 @@ export class HomeQuestDto {
   xpReward!: number;
 }
 
-// Phase 5 wires the real daily card; null here until then.
+// The optional specific dish inside the daily card (name + kcal only — §5).
 export class HomeSuggestionMealDto {
   @ApiProperty({ example: 'Grilled chicken breast' })
   name!: string;
@@ -121,7 +121,7 @@ export class HomeSuggestionDto {
   meal?: HomeSuggestionMealDto;
 }
 
-// Phase 4 wires the real thread; empty here until then.
+// A message in today's chat thread (role/content/createdAt — the last ≤10, §5).
 export class HomeThreadMessageDto {
   @ApiProperty({ enum: ['USER', 'ASSISTANT'], example: 'USER' })
   role!: string;
@@ -149,9 +149,13 @@ export class HomeResponseDto {
   @ApiProperty({ type: [HomeQuestDto] })
   quests!: HomeQuestDto[];
 
-  @ApiProperty({ type: HomeSuggestionDto, nullable: true, description: 'null until Phase 5.' })
+  @ApiProperty({
+    type: HomeSuggestionDto,
+    nullable: true,
+    description: 'The daily card; null if the LLM was down when it regenerated (§5).',
+  })
   dailySuggestion!: HomeSuggestionDto | null;
 
-  @ApiProperty({ type: [HomeThreadMessageDto], description: 'Empty until Phase 4.' })
+  @ApiProperty({ type: [HomeThreadMessageDto], description: 'Today’s chat thread (last ≤10).' })
   thread!: HomeThreadMessageDto[];
 }
