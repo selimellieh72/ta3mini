@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Meal, MealSource } from '@prisma/client';
+import { Meal, MealSource, Prisma } from '@prisma/client';
 import { localHour } from '../common/utils/local-day';
 import { computeRing, Ring, sumConsumed } from '../common/utils/ring';
 import { DaysService } from '../days/days.service';
@@ -45,9 +45,11 @@ export class MealsService {
 
   /**
    * Confirm & persist a meal (US-05). (a) An idempotent replay returns the
-   * existing meal — including a soft-deleted one, never resurrected (D9/D17).
-   * (b) Seed re-match at save overrides the macros (D10). (c) The meal insert,
-   * XP grant, and quest progress commit in one transaction.
+   * existing meal — including a soft-deleted one, never resurrected (D9/D17) —
+   * whether it was found up-front or a concurrent twin won the write race
+   * (P2002, handled in persistOrReplay). (b) Seed re-match at save overrides the
+   * macros (D10). (c) The meal insert, XP grant, and quest progress commit in
+   * one transaction.
    */
   async logMeal(userId: string, dto: CreateMealDto): Promise<MealWriteResult> {
     const existing = await this.repo.findByClientRequestId(userId, dto.clientRequestId);
@@ -55,24 +57,26 @@ export class MealsService {
       return this.withRing(userId, existing, 0, false);
     }
     const resolved = await this.resolveOnSave(dto);
-    const { meal, xpGranted } = await this.persist(userId, dto.clientRequestId, resolved);
-    return this.withRing(userId, meal, xpGranted, true);
+    return this.persistOrReplay(userId, dto.clientRequestId, resolved);
   }
 
   /**
-   * Copy a past meal to today with identical macros (US-11). Looks the source up
-   * (404 if absent or foreign, rules/20 — 404 not 403), copies name/macros/
-   * seedFoodId/source verbatim and skips seed re-matching (D18), then runs the
-   * same idempotent meal+XP transaction.
+   * Copy a past meal to today with identical macros (US-11). The idempotency
+   * replay is checked FIRST (D9): a retry of an already-created relog returns
+   * that meal even if the source has since been deleted — resolving the source
+   * up-front would 404 a legitimate replay. Only when there's no replay does it
+   * look the source up (404 if absent or foreign, rules/20 — 404 not 403), copy
+   * name/macros/seedFoodId/source verbatim, skip seed re-matching (D18), and run
+   * the same idempotent meal+XP transaction.
    */
   async relogMeal(userId: string, mealId: string, dto: RelogMealDto): Promise<MealWriteResult> {
-    const source = await this.repo.findOwnedMeal(userId, mealId);
-    if (!source) {
-      throw new NotFoundException({ error: 'meal_not_found' });
-    }
     const existing = await this.repo.findByClientRequestId(userId, dto.clientRequestId);
     if (existing) {
       return this.withRing(userId, existing, 0, false);
+    }
+    const source = await this.repo.findOwnedMeal(userId, mealId);
+    if (!source) {
+      throw new NotFoundException({ error: 'meal_not_found' });
     }
     const verbatim: ResolvedMacros = {
       name: source.name,
@@ -83,8 +87,7 @@ export class MealsService {
       source: source.source,
       seedFoodId: source.seedFoodId,
     };
-    const { meal, xpGranted } = await this.persist(userId, dto.clientRequestId, verbatim);
-    return this.withRing(userId, meal, xpGranted, true);
+    return this.persistOrReplay(userId, dto.clientRequestId, verbatim);
   }
 
   /** Soft-delete a mislogged meal (D17). 404 if not owned or already deleted; XP stays (US-10). */
@@ -135,6 +138,48 @@ export class MealsService {
       );
       return { meal, xpGranted };
     });
+  }
+
+  // Run the meal+XP transaction, but treat a lost idempotency race as a replay
+  // (D9): two requests with the same clientRequestId both pass the up-front
+  // findByClientRequestId check, then the loser's insert trips
+  // @@unique([userId, clientRequestId]) as P2002 and its tx rolls back. Once
+  // rolled back, re-fetch the winner and return it as a replay (created=false,
+  // xpGranted 0) rather than surfacing a 500. Any other P2002 (a different
+  // unique) is rethrown untouched.
+  private async persistOrReplay(
+    userId: string,
+    clientRequestId: string,
+    macros: ResolvedMacros,
+  ): Promise<MealWriteResult> {
+    try {
+      const { meal, xpGranted } = await this.persist(userId, clientRequestId, macros);
+      return this.withRing(userId, meal, xpGranted, true);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002' &&
+        this.isClientRequestIdConflict(error)
+      ) {
+        const existing = await this.repo.findByClientRequestId(userId, clientRequestId);
+        if (existing) {
+          return this.withRing(userId, existing, 0, false);
+        }
+      }
+      throw error;
+    }
+  }
+
+  // True iff a P2002 names the [userId, clientRequestId] idempotency key rather
+  // than some other unique reachable in the tx (e.g. XpEvent's [mealId, reason]).
+  // Postgres reports the offending fields as an array; the default index name
+  // (…_clientRequestId_key) is handled too for driver portability.
+  private isClientRequestIdConflict(error: Prisma.PrismaClientKnownRequestError): boolean {
+    const target = error.meta?.target;
+    if (Array.isArray(target)) {
+      return target.includes('clientRequestId');
+    }
+    return typeof target === 'string' && target.includes('clientRequestId');
   }
 
   // Seed re-match at save (D10): a name match overrides macros with seed values

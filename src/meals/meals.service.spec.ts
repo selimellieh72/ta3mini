@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Day, Meal, MealSource, SeedFood } from '@prisma/client';
+import { Day, Meal, MealSource, Prisma, SeedFood } from '@prisma/client';
 import { DaysService } from '../days/days.service';
 import { GamificationService } from '../gamification/gamification.service';
 import { TxClient, UnitOfWork } from '../prisma/unit-of-work';
@@ -38,6 +38,16 @@ describe('MealsService', () => {
     fatTargetG: 70,
     createdAt: new Date(),
   };
+
+  // A P2002 unique-violation as Prisma raises it — `meta.target` is the field
+  // array Postgres reports (verified against the real driver).
+  function p2002(target: string[]): Prisma.PrismaClientKnownRequestError {
+    return new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      code: 'P2002',
+      clientVersion: 'test',
+      meta: { target },
+    });
+  }
 
   function makeMeal(overrides: Partial<Meal> = {}): Meal {
     return {
@@ -167,6 +177,33 @@ describe('MealsService', () => {
         tx,
       );
     });
+
+    it('replays as the winner when a concurrent twin trips the clientRequestId unique (F4)', async () => {
+      // The pre-check misses (both requests passed it), then the insert loses the
+      // race with P2002; after rollback the winner is re-fetched and replayed.
+      const winner = makeMeal();
+      repo.findByClientRequestId.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+      repo.createMeal.mockRejectedValue(p2002(['userId', 'clientRequestId']));
+      repo.listForDay.mockResolvedValue([winner]);
+
+      const result = await service.logMeal('u1', baseDto);
+
+      expect(result.created).toBe(false);
+      expect(result.xpGranted).toBe(0);
+      expect(result.meal).toBe(winner);
+      expect(gamification.awardMealXp).not.toHaveBeenCalled();
+      expect(repo.findByClientRequestId).toHaveBeenCalledTimes(2);
+    });
+
+    it('rethrows a P2002 on a different unique (not the idempotency key)', async () => {
+      repo.createMeal.mockRejectedValue(p2002(['mealId', 'reason']));
+
+      await expect(service.logMeal('u1', baseDto)).rejects.toBeInstanceOf(
+        Prisma.PrismaClientKnownRequestError,
+      );
+      // Only the up-front pre-check ran; no replay re-fetch on an unrelated conflict.
+      expect(repo.findByClientRequestId).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('relogMeal', () => {
@@ -203,6 +240,37 @@ describe('MealsService', () => {
         service.relogMeal('u1', 'missing', { clientRequestId: 'req-2' }),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(repo.createMeal).not.toHaveBeenCalled();
+    });
+
+    it('replays an already-created relog before resolving the source — no 404 when the source is gone (F9, D9)', async () => {
+      // Response was lost, the source was since deleted, and the client retries:
+      // the idempotency replay must win over a source lookup that would 404.
+      const alreadyRelogged = makeMeal({ id: 'new', clientRequestId: 'req-2' });
+      repo.findByClientRequestId.mockResolvedValue(alreadyRelogged);
+      repo.listForDay.mockResolvedValue([alreadyRelogged]);
+
+      const result = await service.relogMeal('u1', 'deleted-src', { clientRequestId: 'req-2' });
+
+      expect(result.created).toBe(false);
+      expect(result.xpGranted).toBe(0);
+      expect(result.meal).toBe(alreadyRelogged);
+      expect(repo.findOwnedMeal).not.toHaveBeenCalled();
+      expect(repo.createMeal).not.toHaveBeenCalled();
+    });
+
+    it('replays as the winner when a concurrent relog trips the clientRequestId unique (F4)', async () => {
+      const source = makeMeal({ id: 'src', clientRequestId: 'old' });
+      const winner = makeMeal({ id: 'new', clientRequestId: 'req-2' });
+      repo.findByClientRequestId.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+      repo.findOwnedMeal.mockResolvedValue(source);
+      repo.createMeal.mockRejectedValue(p2002(['userId', 'clientRequestId']));
+      repo.listForDay.mockResolvedValue([winner]);
+
+      const result = await service.relogMeal('u1', 'src', { clientRequestId: 'req-2' });
+
+      expect(result.created).toBe(false);
+      expect(result.xpGranted).toBe(0);
+      expect(result.meal).toBe(winner);
     });
   });
 
