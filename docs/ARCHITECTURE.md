@@ -73,8 +73,8 @@ ta3mini/
 │       ├── home.e2e-spec.ts
 │       ├── days.e2e-spec.ts
 │       └── notifications.e2e-spec.ts
-├── web/                            # future SPA (US-16). Builds to web/dist,
-│   └── .gitkeep                    # served by ServeStaticModule in prod. Out of scope here.
+├── shared/                         # @ta3mini/shared — zod API contract (schemas + inferred types); consumed by src/ + web/
+├── web/                            # Vite + React SPA (US-16); builds to web/dist, served same-origin in prod (rules/50)
 └── src/
     ├── main.ts                     # bootstrap: Swagger /docs, ValidationPipe, filters, static web
     ├── app.module.ts
@@ -98,7 +98,7 @@ ta3mini/
     │   ├── llm.module.ts           # binds LLM_CLIENT token → OpenRouterLlmClient
     │   ├── llm.types.ts            # LlmClient interface + LLM_CLIENT token + LlmUnavailableError
     │   │                           #   (extends ServiceUnavailableException — carries its own 503 body)
-    │   └── openrouter-llm.client.ts # HTTP + Bearer LLM_API_KEY, 5s AbortController, nothing else
+    │   └── openrouter-llm.client.ts # HTTP + Bearer LLM_API_KEY, 5s/attempt AbortController + backoff retry, nothing else
     ├── mail/                       # ★ SEAM 2 — sole owner of Nodemailer
     │   ├── mail.module.ts          # exports MailService
     │   ├── mail.service.ts
@@ -182,7 +182,7 @@ ta3mini/
 | Module | Responsibility | May import | Stories |
 |---|---|---|---|
 | `config`, `prisma` | Env + DB client, `@Global` | — | all |
-| **`llm`** ★ | HTTP to model endpoint, 5s timeout. Zero business logic. | config | US-13 |
+| **`llm`** ★ | HTTP to model endpoint, 5s/attempt timeout + bounded backoff retry. Zero business logic. | config | US-13 |
 | **`mail`** ★ | Nodemailer + templates. Zero business logic. | config | US-01/02/14/15 |
 | `auth` | Magic links (create/verify/invalidate), JWT | mail, users | US-01, US-02, US-14 |
 | `users` | User row, timezone, `lastActiveAt` | — | US-01 |
@@ -469,7 +469,7 @@ All routes JWT-guarded except `auth/*`, `/health`, `/docs`, `/notifications/unsu
 | POST | `/meals` | Confirm & persist a proposed/suggested meal (idempotent via `clientRequestId`) | US-05, US-07 |
 | POST | `/meals/:id/relog` | Copy a past meal to today, identical macros (DB-only, idempotent) | US-11 |
 | DELETE | `/meals/:id` | Soft-delete a mislogged meal (XP already granted stays — US-10) | US-05 |
-| GET | `/days?before=<date>&limit=30` | History pages, each day + its frozen budget | US-12 |
+| GET | `/days?before=<date>&limit=30` | History pages, each day + its frozen budget **+ its meals** | US-12 |
 | GET | `/suggestions/daily` | Daily card (cached per localDate) | US-08 |
 | GET | `/notifications/prefs` | Reminder/weekly settings | US-14, 15 |
 | PATCH | `/notifications/prefs` | Update hours, cap, weekly toggle | US-14 |
@@ -491,7 +491,7 @@ All routes JWT-guarded except `auth/*`, `/health`, `/docs`, `/notifications/unsu
                 "carbG": 52, "fatG": 30, "source": "SEED", "loggedAt": "…" } ],
   "quests": [ { "code": "LOG_3", "title": "Log 3 meals", "progress": 2,
                 "targetCount": 3, "completed": false, "xpReward": 20 } ],
-  "dailySuggestion": { "text": "…", "meal": { "name": "…", "kcal": 520 } }, // null if LLM was down
+  "dailySuggestion": { "text": "…", "meal": { "name": "…", "kcal": 520 } }, // null until generated via GET /suggestions/daily (or if the LLM was down)
   "thread": [ { "role": "USER", "content": "…", "createdAt": "…" } ]        // last ≤10
 }
 ```
@@ -517,7 +517,7 @@ export interface LlmClient {
 }
 ```
 
-`OpenRouterLlmClient` POSTs to `${LLM_BASE_URL}/chat/completions` (default `https://openrouter.ai/api/v1` — OpenAI-compatible) with `Authorization: Bearer ${LLM_API_KEY}`, `model: ${LLM_MODEL}` (**any OpenRouter model id** — swapping models is an env change, zero code), `response_format: json_object`, `temperature: 0.2`, and an `AbortController` firing at **5000 ms** (US-13 hard cap). Timeout, connection/auth failure, and non-2xx all collapse into `LlmUnavailableError`. No auto-retry inside the window — the user's Retry button is a fresh request. Because the request shape is OpenAI-compatible, pointing `LLM_BASE_URL` at a self-hosted endpoint (Ollama, vLLM) later is config-only (D20).
+`OpenRouterLlmClient` POSTs to `${LLM_BASE_URL}/chat/completions` (default `https://openrouter.ai/api/v1` — OpenAI-compatible) with `Authorization: Bearer ${LLM_API_KEY}`, `model: ${LLM_MODEL}` (**any OpenRouter model id** — swapping models is an env change, zero code), `response_format: json_object`, `temperature: 0.2`, and an `AbortController` firing at **5000 ms per attempt** (US-13 hard cap). Transient failures — timeout, connection failure, 408/429/5xx, malformed body — retry inside the client on a jittered exponential backoff (1s/2s/4s/8s → 5 attempts, ≈40s worst-case wall; free-tier 429s clear in seconds, so the caller's request usually just stays pending a little longer and the UI shows loading). Non-retryable 4xx (bad key/model/request) fail immediately; exhaustion collapses into `LlmUnavailableError` and the user's Retry button remains the final fallback. Because the request shape is OpenAI-compatible, pointing `LLM_BASE_URL` at a self-hosted endpoint (Ollama, vLLM) later is config-only (D20).
 
 **Protocol** (`chat/action-protocol.ts`, zod-validated — the model's output is never trusted):
 
@@ -538,7 +538,7 @@ export interface LlmClient {
 { "action": "off_topic", "assistant_text": "I'm your food buddy — let's keep it about meals 🙂" }
 ```
 
-**`ChatService.handleMessage` flow** (the whole turn runs under a **per-thread Postgres advisory xact lock**, D16 — concurrent sends serialize, so two racing requests can't both slip past the clarify-once check):
+**`ChatService.handleMessage` flow** (two-phase locking under the **per-thread Postgres advisory xact lock**, D16 as amended 2026-07-20: tx1 holds the lock to persist the user message + snapshot context; the LLM call runs lock-free; tx2 re-acquires the lock and re-verifies clarify-once in the same critical section as the assistant write — two racing requests still can't both slip past the clarify-once check, the sent message survives an LLM 503, and no DB connection is held across the external call):
 1. Get/create today's `ChatThread` (`localDate` key); persist the user message.
 2. Build context: `[system-prompt, …last ≤10 messages of today's thread]` + remaining-kcal budget line. The just-persisted user message is the most recent of those ≤10 — it is **never appended a second time**. `system-prompt.ts` is a versioned constant — prompt changes are code-reviewed in git.
 3. `LLM_CLIENT.complete()` → zod-parse. Invalid JSON → **one** repair retry → still invalid → throw `LlmUnavailableError` → the standard 503 (D14). A reachable model that can't speak the protocol is unavailable for our purposes; `clarify` is reserved for genuine questions, never used as an error disguise. Never a crash, never a garbage meal.
@@ -567,7 +567,7 @@ Auth magic-link emails are **not** logged in `SentEmail` — `MagicLinkToken` is
 
 **`weekly.cron.ts`** — `@Cron('0 * * * *')`; fires per user when local time crosses Monday 09:00 and no `SentEmail(WEEKLY)` exists in the last 7 local days. Same reservation-first insert (`localHour = 9`). Content: days-logged count + one positive highlight. Skips if `weeklyEnabled` false or unsubscribed (US-15).
 
-**No midnight rollover cron.** `Day` snapshots regenerate **lazily** via `DaysService.ensureDay` on the first read/write of a new local day. The daily suggestion card regenerates lazily too, but in `SuggestionsService.getDailyCard` — invoked from `home`'s composite load and `GET /suggestions/daily`, never from `days`, which imports no feature modules (D4). This eliminates an entire class of per-timezone cron bugs; a "missed" rollover self-heals on next request.
+**No midnight rollover cron.** `Day` snapshots regenerate **lazily** via `DaysService.ensureDay` on the first read/write of a new local day. The daily suggestion card regenerates lazily too, but only in `SuggestionsService.getDailyCard`, reached solely via `GET /suggestions/daily`; `home`'s composite load reads the cached card DB-only (`peekDailyCard`) and never generates (rules/20 — `GET /home` makes no LLM calls), never from `days`, which imports no feature modules (D4). This eliminates an entire class of per-timezone cron bugs; a "missed" rollover self-heals on next request.
 
 Scale note: both crons scan all users — fine to ~10k users. The upgrade path (BullMQ per-user jobs) is recorded, not built.
 
@@ -592,7 +592,7 @@ Scale note: both crons scan all users — fine to ~10k users. The upgrade path (
 | D13 | Scheduled emails use **reservation-then-send**: `SentEmail` row inserted before SMTP, `@@unique([userId, kind, localDate, localHour])` | Kills the check-then-send race (double nudges across overlapping ticks/restarts); failure after reservation = skipped slot — a missed nudge beats a double one. |
 | D14 | Model garbage-after-repair-retry surfaces as the same 503 `llm_unavailable` as a dead endpoint | One rule-compliant outcome (rules/20); `clarify` stays reserved for genuine questions and never disguises errors. |
 | D15 | Every `clarify` action carries a required `fallback_meal` | Makes clarify-once (US-06) mechanically satisfiable — the second-clarify override has validated meal data to log instead of fabricating fields. |
-| D16 | Postgres **advisory xact locks** serialize the two race-prone critical sections: magic-link issuance (per email) and chat-turn handling (per thread) | Concurrent resends can't leave two valid tokens; concurrent chat sends can't both pass the clarify-once check. Cheapest concurrency control that needs no schema change. |
+| D16 | Postgres **advisory xact locks** serialize the two race-prone critical sections: magic-link issuance (per email) and the chat clarify-once check (per thread, two-phase: lock held in tx1 for the user-message write and re-acquired in tx2 for the verify+assistant write; the LLM call between them runs lock-free — amended 2026-07-20, user-approved) | Concurrent resends can't leave two valid tokens; concurrent chat sends can't both pass the clarify-once check, while the user's message stays durable across LLM failures and no DB connection is pinned during the external call (bounded by the client's retry budget). Cheapest concurrency control that needs no schema change. |
 | D17 | `DELETE /meals` is a **soft delete** (`deletedAt`); reads filter it out | Preserves the `clientRequestId` idempotency key and the granted XP (US-10: never deducted) — a replayed confirm can't resurrect a deleted meal or double-grant. |
 | D18 | Re-log copies the original meal **verbatim** and skips seed re-matching | US-11 promises identical macros; the copied values were already seed-blessed or user-confirmed at original log time. |
 | D19 | US-07 refinement lives entirely in the chat thread (`suggest_options` action); no `/suggestions/ask` endpoint | The story specifies "multi-turn via today's thread (last ≤10 msgs)" — the chat thread IS the conversation state. One less endpoint, no duplicate state contract. |
@@ -608,7 +608,7 @@ Scale note: both crons scan all users — fine to ~10k users. The upgrade path (
 | **Pure unit** (no DB) | `mifflin.ts`, `local-day.ts` (rollover + DST edges — test hardest), `quest-rules.ts`, `action-protocol` zod schemas, `shouldSendReminder` with fixed clock | n/a |
 | **Service unit** | `ChatService` (seed override, clarify-once, invalid-JSON → 503), `SeedFoodsService.match`, `GamificationService` (never-negative invariant) — all against **faked repositories** (plain jest mocks of the repository classes; no Prisma mocking anywhere) | `FakeLlmClient` injected via `LLM_CLIENT` token |
 | **Repository integration** (real test Postgres) | each `*.repository.ts`: `localDate` grouping, `/days` pagination, guarded token consumption, soft-delete filtering, transactional meal+XP write via `UnitOfWork` | n/a |
-| **Contract** | `OpenRouterLlmClient` against a nock/msw stub: auth header + request shape, 5s abort, malformed body → `LlmUnavailableError` | real HTTP semantics, faked server |
+| **Contract** | `OpenRouterLlmClient` against a nock/msw stub: auth header + request shape, 5s abort, retry schedule (429 retried, 401 not, bounded exhaustion), malformed body → `LlmUnavailableError` | real HTTP semantics, faked server |
 | **E2E** (real test Postgres, `test-db.ts` reset) | magic-link full loop incl. second-use rejection (US-02); chat→confirm→`/home` ring update; **double-submit of `POST /meals` returns the same meal once** (D9); **LLM-down suite**: fake throws → `/chat/messages` 503 while `/home` + `/days` stay 200 (US-13); history pagination (US-12); reminder cap + slot uniqueness (US-14) | `overrideProvider(LLM_CLIENT)` / `MailService` → fakes; crons invoked directly with frozen clock |
 
 Definition of done for any task: typecheck + lint (including boundary rules) + relevant tests green.

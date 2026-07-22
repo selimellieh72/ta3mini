@@ -3,11 +3,14 @@
 ## Definition of done (every task, no exceptions)
 
 1. `npm run typecheck` clean.
-2. `npm run lint` clean — **including the boundary rules**. Never edit `.eslintrc.cjs` exception lists to make code compile; restructure instead.
-   - **`any` and `unknown` are banned** in `src/` (user directive, 2026-07-19): `@typescript-eslint/no-explicit-any: error` plus a `no-restricted-syntax` ban on `TSUnknownKeyword`. Type every value properly; at trust boundaries (LLM output, env), parse with zod schemas whose input is typed by the schema itself, and type catch-clause errors explicitly where accessed. Never suppress with `eslint-disable`.
+2. `npm run lint` clean — **including the boundary rules**. `npm run lint` covers `src`, `test`, `shared`, AND `web/src` in one command. Never edit `.eslintrc.cjs` exception lists to make code compile; restructure instead.
+   - **`any` and `unknown` are banned** in `src/` (user directive, 2026-07-19) **and in `web/src/`** (rules/50): `@typescript-eslint/no-explicit-any: error` plus a `no-restricted-syntax` ban on `TSUnknownKeyword`. Type every value properly; at trust boundaries (LLM output, env, API responses), parse with zod schemas whose input is typed by the schema itself, and type catch-clause errors explicitly where accessed. Never suppress with `eslint-disable`.
 3. Tests relevant to the change pass; new logic ships with tests per the tier table in docs/ARCHITECTURE.md §9.
 4. Schema changed? A committed migration exists (`prisma/migrations/`), and `prisma/seed.ts` still runs idempotently.
 5. New/changed endpoint? Swagger decorators complete + the endpoint table in docs/ARCHITECTURE.md §5 updated.
+6. **Web-touching change?** Also: `npm run typecheck -w web` clean **and** `npm run build -w web` succeeds (rules/50).
+
+A **pre-commit hook** (husky) runs eslint on staged files and commitlint on the message — a fast guard, **not** a substitute for the full gates above. Never rely on the hook alone to call a task done.
 
 ## Environment
 

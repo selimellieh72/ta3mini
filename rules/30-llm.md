@@ -5,7 +5,7 @@ The model is the app's declared single point of failure (US-13). These rules kee
 ## Client (`src/llm`)
 
 - One interface: `LlmClient { complete(messages): Promise<string>; ping(): Promise<boolean> }`, bound to the `LLM_CLIENT` token. Production: `OpenRouterLlmClient` — OpenAI-compatible `/chat/completions` against `LLM_BASE_URL` (default `https://openrouter.ai/api/v1`) with `Authorization: Bearer LLM_API_KEY` and `model: LLM_MODEL` (any OpenRouter model id; swapping models/providers is env-only, D20). Tests: `test/fakes/fake-llm.client.ts`.
-- **Hard 5-second timeout** via `AbortController`. Timeout, connection failure, and non-2xx all throw `LlmUnavailableError`. No auto-retry inside the request — the user's Retry button is the retry.
+- **Hard 5-second per-attempt timeout** via `AbortController`. Transient failures — timeout, connection failure, 408/429/5xx, malformed body — auto-retry inside the client with jittered exponential backoff (1s/2s/4s/8s → 5 attempts, ≈40s worst-case wall; the caller's request just stays pending, so the user sees loading). Non-retryable 4xx (bad key/model/request) and missing credentials fail immediately. Exhaustion throws `LlmUnavailableError`; the user's Retry button is the last resort, not the first.
 - The client is transport-only: no prompts, no parsing, no business logic in `src/llm`.
 
 ## Action protocol (owned by `chat/action-protocol.ts`, zod)
